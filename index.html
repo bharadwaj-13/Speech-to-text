@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Speech-to-Text Pad</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom Styles for aesthetics and responsiveness */
+        body {
+            background-color: #f0f4f8; /* Light blue-gray background */
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            min-height: 100vh;
+            padding: 2rem 1rem;
+        }
+        .container {
+            max-width: 700px;
+            width: 100%;
+        }
+        #liveTranscript {
+            transition: all 0.3s ease;
+            resize: vertical;
+        }
+        .listening-indicator {
+            animation: pulse-ring 1.5s infinite;
+        }
+        @keyframes pulse-ring {
+            0% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0.7); }
+            70% { box-shadow: 0 0 0 10px rgba(40, 167, 69, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(40, 167, 69, 0); }
+        }
+        .note-item {
+            border-left: 5px solid #007bff;
+            white-space: pre-wrap;
+            position: relative;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="app-container" class="container bg-white p-6 md:p-10 rounded-xl shadow-2xl space-y-6">
+        <h1 class="text-3xl font-extrabold text-gray-800 text-center">
+            🎙️ Speech-to-Text Notes
+        </h1>
+        <p class="text-center text-gray-500 mb-6">
+            Uses the browser's Web Speech API for live transcription.
+        </p>
+
+        <!-- Main Controls -->
+        <div class="flex flex-col sm:flex-row gap-4">
+            <button id="startStopBtn" class="flex-1 px-6 py-3 font-semibold text-white bg-green-500 rounded-lg shadow-md hover:bg-green-600 transition duration-150 ease-in-out disabled:opacity-50">
+                Start Listening
+            </button>
+            <button id="saveNoteBtn" class="flex-1 px-6 py-3 font-semibold text-gray-800 bg-yellow-400 rounded-lg shadow-md hover:bg-yellow-500 transition duration-150 ease-in-out disabled:opacity-50" disabled>
+                Save Result
+            </button>
+        </div>
+
+        <!-- Transcription Area -->
+        <textarea id="liveTranscript" class="w-full p-4 mt-4 text-gray-700 border-2 border-gray-300 rounded-lg focus:outline-none focus:border-blue-500 transition shadow-inner" rows="8" placeholder="Live speech transcription will appear here..."></textarea>
+        
+        <!-- Status Message -->
+        <div id="statusMessage" class="text-center text-sm text-gray-600 h-6"></div>
+
+        <!-- Saved Notes Section -->
+        <h2 class="text-2xl font-bold text-gray-800 pt-4">📝 Saved Notes</h2>
+        <ul id="notesList" class="space-y-3">
+            <!-- Notes are rendered here -->
+        </ul>
+    </div>
+
+    <script>
+        // --- Firebase/App ID Setup (Standard for persistent apps in this environment) ---
+        // We are using localStorage for this example as requested, but if this were a multi-user
+        // application, we would use Firestore.
+        
+        // Check for browser support and use the vendor prefix if necessary
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        // --- DOM Elements ---
+        const startStopBtn = document.getElementById('startStopBtn');
+        const saveNoteBtn = document.getElementById('saveNoteBtn');
+        const liveTranscript = document.getElementById('liveTranscript');
+        const notesList = document.getElementById('notesList');
+        const statusMessage = document.getElementById('statusMessage');
+
+        // --- Global State Variables ---
+        let recognition;
+        let isListening = false;
+        let finalTranscript = '';
+        let interimTranscript = '';
+        const STORAGE_KEY = 'speech_pad_notes';
+
+        // --- Helper Functions ---
+
+        /**
+         * Renders the list of notes from localStorage into the DOM.
+         */
+        function renderNotes() {
+            notesList.innerHTML = '';
+            const notes = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+            
+            if (notes.length === 0) {
+                notesList.innerHTML = '<li class="text-gray-500 text-center p-4 bg-gray-100 rounded-lg">No notes saved yet.</li>';
+                return;
+            }
+
+            notes.reverse().forEach((note, index) => {
+                const listItem = document.createElement('li');
+                listItem.className = 'note-item bg-gray-50 p-4 rounded-lg shadow-sm hover:bg-gray-100 transition duration-150 flex justify-between items-start';
+                
+                // Note Content
+                const content = document.createElement('div');
+                content.className = 'flex-1 pr-4 text-gray-800';
+                content.innerHTML = `<span class="block text-xs text-gray-400 mb-1">${new Date(note.timestamp).toLocaleString()}</span>${note.text}`;
+                
+                // Delete Button
+                const deleteBtn = document.createElement('button');
+                deleteBtn.className = 'text-red-500 hover:text-red-700 transition duration-150 text-xl font-bold p-1 leading-none';
+                deleteBtn.innerHTML = '×';
+                deleteBtn.onclick = () => deleteNote(note.timestamp);
+
+                listItem.appendChild(content);
+                listItem.appendChild(deleteBtn);
+                notesList.appendChild(listItem);
+            });
+        }
+
+        /**
+         * Saves the current final transcript as a new note.
+         */
+        function saveNote() {
+            const noteText = finalTranscript.trim();
+
+            if (noteText) {
+                // Stop listening if running
+                if (isListening) {
+                    recognition.stop();
+                }
+
+                // Load existing notes
+                const notes = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+                
+                // Add the new note
+                notes.push({
+                    text: noteText,
+                    timestamp: Date.now()
+                });
+
+                // Save back to localStorage
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+
+                // Clear the workspace
+                liveTranscript.value = '';
+                finalTranscript = '';
+                interimTranscript = '';
+                saveNoteBtn.disabled = true;
+                statusMessage.textContent = 'Note saved!';
+                
+                renderNotes();
+            }
+        }
+        
+        /**
+         * Deletes a note by its timestamp.
+         */
+        function deleteNote(timestamp) {
+            let notes = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+            notes = notes.filter(note => note.timestamp !== timestamp);
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+            renderNotes();
+        }
+
+        // --- Speech Recognition Logic ---
+
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            
+            // Configuration
+            recognition.continuous = true;
+            recognition.interimResults = true;
+            recognition.lang = 'en-US'; // You can change this language code
+
+            // Event: Handles live transcription results (the main feature!)
+            recognition.onresult = (event) => {
+                interimTranscript = '';
+                
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    const transcript = event.results[i][0].transcript;
+                    
+                    if (event.results[i].isFinal) {
+                        finalTranscript += transcript + ' ';
+                    } else {
+                        interimTranscript += transcript;
+                    }
+                }
+
+                // Update the textarea (DOM update)
+                liveTranscript.value = finalTranscript + interimTranscript;
+                
+                // Enable save button if final text exists
+                if (finalTranscript.trim().length > 0) {
+                    saveNoteBtn.disabled = false;
+                }
+            };
+
+            // Event: When recognition starts
+            recognition.onstart = () => {
+                isListening = true;
+                startStopBtn.textContent = 'Stop Listening';
+                startStopBtn.classList.add('listening-indicator', 'bg-red-500', 'hover:bg-red-600');
+                startStopBtn.classList.remove('bg-green-500', 'hover:bg-green-600');
+                statusMessage.textContent = 'Listening... Speak now.';
+                liveTranscript.focus();
+            };
+
+            // Event: When recognition stops
+            recognition.onend = () => {
+                isListening = false;
+                startStopBtn.textContent = 'Start Listening';
+                startStopBtn.classList.remove('listening-indicator', 'bg-red-500', 'hover:bg-red-600');
+                startStopBtn.classList.add('bg-green-500', 'hover:bg-green-600');
+                statusMessage.textContent = finalTranscript.trim() ? 'Stopped. Ready to save or continue.' : 'Click start to begin.';
+            };
+
+            // Event: Handles errors
+            recognition.onerror = (event) => {
+                console.error('Speech recognition error:', event.error);
+                statusMessage.textContent = `ERROR: ${event.error}. Please check microphone permissions.`;
+                if (isListening) recognition.stop();
+            };
+
+            // --- Button Event Listeners ---
+
+            // Start/Stop button logic
+            startStopBtn.addEventListener('click', () => {
+                if (isListening) {
+                    recognition.stop();
+                } else {
+                    // Reset transcripts and start
+                    finalTranscript = '';
+                    interimTranscript = '';
+                    liveTranscript.value = '';
+                    saveNoteBtn.disabled = true;
+                    
+                    recognition.start();
+                }
+            });
+
+            // Save Note button logic
+            saveNoteBtn.addEventListener('click', saveNote);
+
+        } else {
+            // Fallback for unsupported browsers
+            startStopBtn.disabled = true;
+            saveNoteBtn.disabled = true;
+            statusMessage.textContent = "Your browser does not support the Web Speech API. Use Chrome or Edge.";
+            statusMessage.classList.add('text-red-500');
+        }
+
+        // --- Initialization on load ---
+        window.onload = renderNotes;
+
+    </script>
+</body>
+</html>
